@@ -1,166 +1,186 @@
-package com.my.eq;
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Write app code
+        run: |
+          mkdir -p src/main/java/com/my/eq
 
-import android.app.*;
-import android.content.Intent;
-import android.graphics.*;
-import android.media.audiofx.Equalizer;
-import android.os.Bundle;
-import android.os.IBinder;
-import android.view.*;
-import android.widget.*;
-import java.util.*;
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'equalizer'
+          EOF
 
-public class MainActivity extends Activity {
-    static Equalizer eq;
-
-    @Override
-    protected void onCreate(Bundle b) {
-        super.onCreate(b);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(32, 32, 32, 32);
-        FrameLayout screen = new FrameLayout(this);
-        screen.setFitsSystemWindows(true);
-        screen.addView(root);
-        setContentView(screen);
-
-        try {
-            if (eq == null) {
-                eq = new Equalizer(1000, 0); // 0 = phone-wide output
-                eq.setEnabled(true);
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.my.eq'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.my.eq'
+              minSdk 26
+              targetSdk 33
             }
-        } catch (Exception e) {
-            root.addView(text("This phone does not allow a phone-wide equalizer: " + e.getMessage()));
-            return;
-        }
-        startForegroundService(new Intent(this, KeepAlive.class));
+          }
+          EOF
 
-        final Button power = new Button(this);
-        power.setText(eq.getEnabled() ? "EQ ON" : "EQ OFF");
-        power.setOnClickListener(v -> {
-            eq.setEnabled(!eq.getEnabled());
-            power.setText(eq.getEnabled() ? "EQ ON" : "EQ OFF");
-        });
-        root.addView(power);
+          cat > src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <application android:label="Equalizer" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+              <activity android:name=".Main" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".KeepAlive"/>
+            </application>
+          </manifest>
+          EOF
 
-        LinearLayout bands = new LinearLayout(this);
-        root.addView(bands, new LinearLayout.LayoutParams(-1, 0, 1));
-        final List<View> faders = new ArrayList<>();
-        for (short i = 0; i < eq.getNumberOfBands(); i++) {
-            LinearLayout col = new LinearLayout(this);
-            col.setOrientation(LinearLayout.VERTICAL);
-            Fader f = new Fader(i);
-            faders.add(f);
-            col.addView(f, new LinearLayout.LayoutParams(-1, 0, 1));
-            int hz = eq.getCenterFreq(i) / 1000;
-            col.addView(text(hz < 1000 ? hz + " Hz" : hz / 1000f + " kHz"));
-            bands.addView(col, new LinearLayout.LayoutParams(0, -1, 1));
-        }
+          cat > src/main/java/com/my/eq/KeepAlive.java <<'EOF'
+          package com.my.eq;
+          import android.app.*;
+          import android.content.Intent;
+          import android.os.IBinder;
 
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        LinearLayout row = new LinearLayout(this);
-        scroll.addView(row);
-        root.addView(scroll);
-        for (short p = 0; p < eq.getNumberOfPresets(); p++) {
-            final short n = p;
-            Button preset = new Button(this);
-            preset.setText(eq.getPresetName(n));
-            preset.setOnClickListener(v -> {
-                eq.usePreset(n);
-                for (View f : faders) f.invalidate();
-            });
-            row.addView(preset);
-        }
-    }
+          public class KeepAlive extends Service {
+            public int onStartCommand(Intent i, int flags, int id) {
+              getSystemService(NotificationManager.class).createNotificationChannel(
+                  new NotificationChannel("eq", "Equalizer", NotificationManager.IMPORTANCE_LOW));
+              startForeground(1, new Notification.Builder(this, "eq")
+                  .setSmallIcon(android.R.drawable.ic_media_play)
+                  .setContentTitle("Equalizer is running")
+                  .build());
+              return START_NOT_STICKY;
+            }
+            public IBinder onBind(Intent i) { return null; }
+          }
+          EOF
 
-    TextView text(String s) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setGravity(Gravity.CENTER);
-        return t;
-    }
+          cat > src/main/java/com/my/eq/Main.java <<'EOF'
+          package com.my.eq;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.*;
+          import android.media.audiofx.Equalizer;
+          import android.os.Bundle;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
 
-    // Vertical slider for one frequency band
-    class Fader extends View {
-        final short band;
-        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final float d = getResources().getDisplayMetrics().density;
+          public class Main extends Activity {
+            static Equalizer eq;
 
-        Fader(short band) {
-            super(MainActivity.this);
-            this.band = band;
-        }
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              LinearLayout root = new LinearLayout(this);
+              root.setOrientation(LinearLayout.VERTICAL);
+              root.setPadding(32, 64, 32, 32);
+              setContentView(root);
+              try {
+                if (eq == null) {
+                  eq = new Equalizer(1000, 0);
+                  eq.setEnabled(true);
+                }
+              } catch (Exception e) {
+                root.addView(text("This phone does not allow a phone-wide equalizer: " + e.getMessage()));
+                return;
+              }
+              startForegroundService(new Intent(this, KeepAlive.class));
 
-        @Override
-        protected void onDraw(Canvas c) {
-            float x = getWidth() / 2f, pad = 14 * d, h = getHeight() - 2 * pad;
-            short[] r = eq.getBandLevelRange();
-            float y = pad + h * (r[1] - eq.getBandLevel(band)) / (r[1] - r[0]);
-            paint.setStrokeWidth(6 * d);
-            paint.setColor(0xffd5dbe3);
-            c.drawLine(x, pad, x, pad + h, paint);
-            paint.setColor(0xff0f766e);
-            c.drawLine(x, y, x, pad + h, paint);
-            c.drawCircle(x, y, 12 * d, paint);
-        }
+              final Button power = new Button(this);
+              power.setText(eq.getEnabled() ? "EQ ON" : "EQ OFF");
+              power.setOnClickListener(v -> {
+                eq.setEnabled(!eq.getEnabled());
+                power.setText(eq.getEnabled() ? "EQ ON" : "EQ OFF");
+              });
+              root.addView(power);
 
-        @Override
-        public boolean onTouchEvent(MotionEvent e) {
-            float pad = 14 * d;
-            float f = Math.max(0, Math.min(1, (e.getY() - pad) / (getHeight() - 2 * pad)));
-            short[] r = eq.getBandLevelRange();
-            eq.setBandLevel(band, (short) (r[1] - f * (r[1] - r[0])));
-            invalidate();
-            return true;
-        }
-    }
+              LinearLayout bands = new LinearLayout(this);
+              root.addView(bands, new LinearLayout.LayoutParams(-1, 0, 1));
+              final List<View> faders = new ArrayList<>();
+              for (short i = 0; i < eq.getNumberOfBands(); i++) {
+                LinearLayout col = new LinearLayout(this);
+                col.setOrientation(LinearLayout.VERTICAL);
+                Fader f = new Fader(i);
+                faders.add(f);
+                col.addView(f, new LinearLayout.LayoutParams(-1, 0, 1));
+                int hz = eq.getCenterFreq(i) / 1000;
+                col.addView(text(hz < 1000 ? hz + " Hz" : hz / 1000f + " kHz"));
+                bands.addView(col, new LinearLayout.LayoutParams(0, -1, 1));
+              }
 
-    // Keeps the app alive while you play audio in other apps
-    public static class KeepAlive extends Service {
-        @Override
-        public int onStartCommand(Intent i, int flags, int id) {
-            getSystemService(NotificationManager.class).createNotificationChannel(
-                    new NotificationChannel("eq", "Equalizer", NotificationManager.IMPORTANCE_LOW));
-            startForeground(1, new Notification.Builder(this, "eq")
-                    .setSmallIcon(android.R.drawable.ic_media_play)
-                    .setContentTitle("Equalizer is running")
-                    .build());
-            return START_NOT_STICKY;
-        }
+              HorizontalScrollView scroll = new HorizontalScrollView(this);
+              LinearLayout row = new LinearLayout(this);
+              scroll.addView(row);
+              root.addView(scroll);
+              for (short p = 0; p < eq.getNumberOfPresets(); p++) {
+                final short n = p;
+                Button preset = new Button(this);
+                preset.setText(eq.getPresetName(n));
+                preset.setOnClickListener(v -> {
+                  eq.usePreset(n);
+                  for (View f : faders) f.invalidate();
+                });
+                row.addView(preset);
+              }
+            }
 
-        @Override
-        public IBinder onBind(Intent i) {
-            return null;
-        }
-    }
-}
-<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            TextView text(String s) {
+              TextView t = new TextView(this);
+              t.setText(s);
+              t.setGravity(Gravity.CENTER);
+              return t;
+            }
 
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+            class Fader extends View {
+              final short band;
+              final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    <application
-        android:label="Equalizer"
-        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+              Fader(short band) {
+                super(Main.this);
+                this.band = band;
+              }
 
-        <activity
-            android:name=".MainActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+              protected void onDraw(Canvas c) {
+                float d = getResources().getDisplayMetrics().density;
+                float x = getWidth() / 2f, pad = 14 * d, h = getHeight() - 2 * pad;
+                short[] r = eq.getBandLevelRange();
+                float y = pad + h * (r[1] - eq.getBandLevel(band)) / (r[1] - r[0]);
+                paint.setStrokeWidth(6 * d);
+                paint.setColor(0xffd5dbe3);
+                c.drawLine(x, pad, x, pad + h, paint);
+                paint.setColor(0xff0f766e);
+                c.drawLine(x, y, x, pad + h, paint);
+                c.drawCircle(x, y, 12 * d, paint);
+              }
 
-        <service
-            android:name=".MainActivity$KeepAlive"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="equalizer" />
-        </service>
-    </application>
-</manifest>
+              public boolean onTouchEvent(MotionEvent e) {
+                float pad = 14 * getResources().getDisplayMetrics().density;
+                float f = Math.max(0, Math.min(1, (e.getY() - pad) / (getHeight() - 2 * pad)));
+                short[] r = eq.getBandLevelRange();
+                eq.setBandLevel(band, (short) (r[1] - f * (r[1] - r[0])));
+                invalidate();
+                return true;
+              }
+            }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: equalizer-apk
+          path: build/outputs/apk/debug/*.apk
